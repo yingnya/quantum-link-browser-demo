@@ -1,12 +1,23 @@
 import {Parser,linkParamsRequest,describeLinkParams} from './protocol.js';
 const SERVICE='82ff3820-8411-400c-b85a-55bdb32cf060';
+const VERSION='diagnostics-1';
 const status=document.querySelector('#status'),connect=document.querySelector('#connect'),disconnect=document.querySelector('#disconnect');
-let port=null,reader=null,running=false,userStopping=false;
+const logBox=document.querySelector('#log'),copy=document.querySelector('#copy'),copyStatus=document.querySelector('#copy-status');
+let port=null,reader=null,running=false,userStopping=false,phase='初始化';
+const lines=[];
+function log(message){
+ lines.push(`${new Date().toISOString()} ${message}`);
+ if(lines.length>300)lines.shift();
+ logBox.value=lines.join('\n'); logBox.scrollTop=logBox.scrollHeight;
+}
 function show(s){status.textContent=s;}
+function begin(name){phase=name;log('开始：'+name);return performance.now();}
+function success(start,detail=''){log(`完成：${phase}，耗时 ${Math.round(performance.now()-start)} ms${detail?'；'+detail:''}`);}
+function errorText(e){return `${e && e.name || 'Error'}: ${e && e.message || String(e)}`;}
 async function cleanup(){
  running=false;
- if(reader){try{await reader.cancel();}catch{} }
- if(port){try{await port.close();}catch{} }
+ if(reader){try{await reader.cancel();log('读取任务已取消');}catch(e){log('取消读取失败：'+errorText(e));}}
+ if(port){try{await port.close();log('端口已关闭');}catch(e){log('关闭端口结果：'+errorText(e));}}
  port=null;disconnect.disabled=true;connect.disabled=false;
 }
 async function readResponse(p){
@@ -14,27 +25,64 @@ async function readResponse(p){
  try{
   while(running){
    const {value,done}=await reader.read();if(done)throw Error('连接已关闭');
-   if(value)for(const packet of parser.feed(value))if(packet.service===1&&packet.command===1)return describeLinkParams(packet.body);
+   if(value){log('收到数据：'+value.length+' 字节');for(const packet of parser.feed(value)){
+    log(`收到协议帧：service=0x${packet.service.toString(16)} command=0x${packet.command.toString(16)} 正文=${packet.body.length} 字节`);
+    if(packet.service===1&&packet.command===1)return describeLinkParams(packet.body);
+   }}
   }
   throw Error('连接已断开');
  }finally{reader.releaseLock();reader=null;}
 }
 connect.addEventListener('click',async()=>{
- if(!navigator.serial){show('当前浏览器不支持 Web Serial；请使用支持该功能的 Chromium 浏览器。');return;}
+ if(!navigator.serial){log('失败：navigator.serial 不存在');show('当前浏览器没有暴露 Web Serial。请检查浏览器版本、HTTPS 和平台支持。');return;}
  connect.disabled=true;userStopping=false;
+ let start;
  try{
+  start=begin('选择串口');
+  log('目标 RFCOMM 服务 UUID：'+SERVICE);
   port=await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SERVICE],filters:[{bluetoothServiceClassId:SERVICE}]});
+  success(start,'用户已选择端口');
+  start=begin('检查端口信息');
   const info=port.getInfo();
-  if(String(info.bluetoothServiceClassId || "").toLowerCase()!==SERVICE) throw Error("所选端口不是目标 RFCOMM 服务");
-  await port.open({baudRate:115200});running=true;disconnect.disabled=false;
+  log('端口服务 UUID：'+String(info.bluetoothServiceClassId ?? '未提供'));
+  log('端口 connected 状态：'+String(port.connected ?? '浏览器未提供'));
+  if(String(info.bluetoothServiceClassId || '').toLowerCase()!==SERVICE)throw Error('所选端口不是目标 RFCOMM 服务');
+  success(start);
+  start=begin('打开 RFCOMM 串口');
+  log('调用 SerialPort.open：baudRate=115200（RFCOMM 必填参数，不代表实际蓝牙速率）');
+  await port.open({baudRate:115200});success(start);running=true;disconnect.disabled=false;
   show('RFCOMM 已打开，正在读取只读 LinkParams…');
+  start=begin('发送只读 LinkParams 请求');
   const response=readResponse(port);
-  response.catch(()=>{}); // A failed write or user disconnect can cancel the pending read.
-  const writer=port.writable.getWriter();try{await writer.write(linkParamsRequest());}finally{writer.releaseLock();}
+  response.catch(()=>{});
+  const request=linkParamsRequest();
+  const writer=port.writable.getWriter();try{await writer.write(request);}finally{writer.releaseLock();}
+  success(start,`已发送 ${request.length} 字节`);
+  start=begin('等待 LinkParams 响应');
   let timeout;
   const params=await Promise.race([response,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('等待 LinkParams 超时')),8000);})]).finally(()=>clearTimeout(timeout));
+  success(start,`协议类型=${params.support}，认证版本=${params.authVersion}，切片参数=${params.slice}`);
   show(`收到 LinkParams\n协议类型：${params.support}\n认证版本：${params.authVersion}\n会话加密：${params.encryption}\n设备切片参数：${params.slice}\n绑定状态码：${params.binding}\n\n探测完成；本演示尚未实现认证、Ping/Pong 或文件传输。`);
- }catch(e){if(!userStopping)show('探测未完成：'+(e.message||String(e))+'\n请检查系统配对、浏览器权限及手表服务是否可用。');await cleanup();}
+ }catch(e){
+  log(`失败阶段：${phase}；${errorText(e)}${start!==undefined?'；耗时 '+Math.round(performance.now()-start)+' ms':''}`);
+  if(!userStopping)show('探测未完成：'+(e.message||String(e))+'\n请复制下方完整日志以便排查。');
+  await cleanup();
+ }
 });
-disconnect.addEventListener('click',async()=>{userStopping=true;await cleanup();show('已断开');});
+disconnect.addEventListener('click',async()=>{userStopping=true;log('用户点击断开');await cleanup();show('已断开');});
+copy.addEventListener('click',async()=>{
+ const text=lines.join('\n');
+ try{
+  if(navigator.clipboard && window.isSecureContext){await navigator.clipboard.writeText(text);copyStatus.textContent='已复制日志';return;}
+  logBox.focus();logBox.select();
+  if(document.execCommand('copy')){copyStatus.textContent='已复制日志';return;}
+  copyStatus.textContent='请长按日志文本，全选并复制';
+ }catch(e){logBox.focus();logBox.select();copyStatus.textContent='自动复制失败，请长按日志文本，全选并复制';}
+});
+log('Quantum Link 浏览器探测日志 '+VERSION);
+log('页面：'+location.origin+location.pathname);
+log('安全上下文：'+window.isSecureContext+'；Web Serial：'+Boolean(navigator.serial)+'；Clipboard：'+Boolean(navigator.clipboard));
+log('浏览器：'+navigator.userAgent);
+log('平台：'+(navigator.userAgentData?.platform || navigator.platform || '未知'));
+log('说明：日志不记录设备名称、蓝牙地址、认证信息或数据正文；浏览器字符串和页面地址会被复制。');
 if(!window.isSecureContext)show('需要 HTTPS 或 localhost 安全上下文。');
