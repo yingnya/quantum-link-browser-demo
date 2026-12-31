@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quantum Link · 浏览器连接探测</title>
+<style>body{font-family:system-ui,sans-serif;background:#f3f7fc;color:#172b45;margin:0;line-height:1.6}main{max-width:720px;margin:48px auto;padding:0 20px}section{background:white;border-radius:16px;padding:24px;margin:18px 0;box-shadow:0 6px 25px #1231}h1{font-size:1.7rem}button{background:#235de5;color:white;padding:11px 17px;border:0;border-radius:8px;font-size:1rem;cursor:pointer}button:disabled{opacity:.45;cursor:default}.secondary{background:#52657a}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f1f5fb;padding:14px;border-radius:8px;min-height:80px}small{color:#53667c}</style></head>
+<body><main><h1>Quantum Link · 浏览器连接探测</h1><p>验证浏览器能否打开手表的经典蓝牙通道，并读取只读连接参数。</p>
+<section><strong>准备</strong><ol><li>在系统蓝牙设置中配对自己的手表；保持手表连接页面开启。</li><li>使用支持自定义 RFCOMM 的 Chromium 浏览器，通过 localhost 或 HTTPS 打开本页。</li><li>点击连接，在系统选择器中选择手表。</li></ol><p><small>此演示不执行身份认证，也不传输文件。打开通道不代表业务连接成功。</small></p>
+<button id="connect">选择手表并探测</button> <button class="secondary" id="disconnect" disabled>断开</button></section>
+<section><strong>状态</strong><pre id="status" role="status">等待连接</pre></section></main><script type="module" src="app.js"></script></body></html>

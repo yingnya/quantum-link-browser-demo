@@ -1,0 +1,10 @@
+import assert from 'node:assert/strict';
+import {Parser,linkParamsRequest,crc16,describeLinkParams} from './protocol.js';
+const request=linkParamsRequest();
+assert.equal(request.length,16);assert.equal(request[0],0x5a);assert.equal(crc16(request.slice(0,-2)),request.at(-2)*256+request.at(-1));
+const p=new Parser();assert.deepEqual(p.feed(request.slice(0,4)),[]);const packets=p.feed(request.slice(4));assert.equal(packets.length,1);assert.equal(packets[0].service,1);assert.equal(packets[0].command,1);
+const joined=new Parser();assert.equal(joined.feed(Uint8Array.from([...request,...request])).length,2);
+const bad=Uint8Array.from(request);bad[5]^=1;assert.throws(()=>new Parser().feed(bad),/校验/);
+const info=describeLinkParams([2,2,3,254,7,1,4,5,2,0,1,9,1,0]);assert.deepEqual(info,{slice:1022,support:4,authVersion:1,encryption:'AES-GCM',binding:0});
+assert.throws(()=>describeLinkParams([1,2,0]),/不完整/);
+console.log('PASS: LinkParams request, stream framing, CRC, TLV and corruption');
