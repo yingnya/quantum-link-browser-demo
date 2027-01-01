@@ -1,9 +1,10 @@
 import {Parser,linkParamsRequest,describeLinkParams} from './protocol.js';
 const SERVICE='82ff3820-8411-400c-b85a-55bdb32cf060';
-const VERSION='diagnostics-2';
+const VERSION='rtt-demo-1';
 const status=document.querySelector('#status'),connect=document.querySelector('#connect'),disconnect=document.querySelector('#disconnect');
 const logBox=document.querySelector('#log'),copy=document.querySelector('#copy'),copyStatus=document.querySelector('#copy-status');
 let port=null,reader=null,portOpened=false,running=false,userStopping=false,phase='初始化';
+const repeat=document.querySelector('#repeat');
 const lines=[];
 function log(message){
  lines.push(`${new Date().toISOString()} ${message}`);
@@ -18,7 +19,7 @@ async function cleanup(){
  running=false;
  if(reader){try{await reader.cancel();log('读取任务已取消');}catch(e){log('取消读取失败：'+errorText(e));}}
  if(portOpened){try{await port.close();log('端口已关闭');}catch(e){log('关闭端口结果：'+errorText(e));}}
- portOpened=false;port=null;disconnect.disabled=true;connect.disabled=false;
+ portOpened=false;port=null;disconnect.disabled=true;repeat.disabled=true;connect.disabled=false;
 }
 async function readResponse(p){
  const parser=new Parser();reader=p.readable.getReader();
@@ -33,6 +34,48 @@ async function readResponse(p){
   throw Error('连接已断开');
  }finally{reader.releaseLock();reader=null;}
 }
+async function probeOnce(){
+ const started=begin('发送只读 LinkParams 请求');
+ const response=readResponse(port);
+ response.catch(()=>{});
+ const request=linkParamsRequest();
+ const writer=port.writable.getWriter();
+ try{await writer.write(request);}finally{writer.releaseLock();}
+ log(`已发送 ${request.length} 字节，等待 LinkParams 响应`);
+ phase='等待 LinkParams 响应';
+ let timeout;
+ const params=await Promise.race([
+  response,
+  new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('等待 LinkParams 超时')),8000);})
+ ]).finally(()=>clearTimeout(timeout));
+ return {params,ms:Math.round(performance.now()-started)};
+}
+async function probeRounds(count){
+ repeat.disabled=true;
+ disconnect.disabled=true;
+ const samples=[];
+ let params;
+ for(let round=1;round<=count;round++){
+  show(`正在读取 LinkParams · ${round}/${count}`);
+  const result=await probeOnce();
+  params=result.params;
+  samples.push(result.ms);
+  log(`完成 ${round}/${count}，往返 ${result.ms} ms；协议类型=${params.support}，认证版本=${params.authVersion}，切片参数=${params.slice}`);
+ }
+ const average=Math.round(samples.reduce((sum,ms)=>sum+ms,0)/samples.length);
+ show(`收到 LinkParams · ${count}/${count} 次\n往返耗时：${samples.join(' / ')} ms\n平均：${average} ms\n协议类型：${params.support}\n认证版本：${params.authVersion}\n会话加密：${params.encryption}\n设备切片参数：${params.slice}\n绑定状态码：${params.binding}`);
+ repeat.disabled=false;
+ disconnect.disabled=false;
+}
+repeat.addEventListener('click',async()=>{
+ if(!portOpened||repeat.disabled)return;
+ try{await probeRounds(5);}
+ catch(error){
+  log(`失败阶段：${phase}；${errorText(error)}`);
+  show('往返测试中止：'+errorText(error)+'\n请复制日志。');
+  await cleanup();
+ }
+});
 connect.addEventListener('click',async()=>{
  if(!navigator.serial){log('失败：navigator.serial 不存在');show('当前浏览器没有暴露 Web Serial。请检查浏览器版本、HTTPS 和平台支持。');return;}
  connect.disabled=true;userStopping=false;
@@ -61,19 +104,9 @@ connect.addEventListener('click',async()=>{
    start=begin('打开 RFCOMM 串口（重试）');
    await port.open({baudRate:115200});
   }
-  portOpened=true;success(start);running=true;disconnect.disabled=false;
+  portOpened=true;success(start);running=true;
   show('RFCOMM 已打开，正在读取只读 LinkParams…');
-  start=begin('发送只读 LinkParams 请求');
-  const response=readResponse(port);
-  response.catch(()=>{});
-  const request=linkParamsRequest();
-  const writer=port.writable.getWriter();try{await writer.write(request);}finally{writer.releaseLock();}
-  success(start,`已发送 ${request.length} 字节`);
-  start=begin('等待 LinkParams 响应');
-  let timeout;
-  const params=await Promise.race([response,new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('等待 LinkParams 超时')),8000);})]).finally(()=>clearTimeout(timeout));
-  success(start,`协议类型=${params.support}，认证版本=${params.authVersion}，切片参数=${params.slice}`);
-  show(`收到 LinkParams\n协议类型：${params.support}\n认证版本：${params.authVersion}\n会话加密：${params.encryption}\n设备切片参数：${params.slice}\n绑定状态码：${params.binding}\n\n探测完成；本演示尚未实现认证、Ping/Pong 或文件传输。`);
+  await probeRounds(1);
  }catch(e){
   log(`失败阶段：${phase}；${errorText(e)}${start!==undefined?'；耗时 '+Math.round(performance.now()-start)+' ms':''}`);
   if(!userStopping)show('探测未完成：'+(e.message||String(e))+'\n请复制下方完整日志以便排查。');
