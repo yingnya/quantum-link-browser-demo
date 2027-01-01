@@ -1,9 +1,9 @@
 import {Parser,linkParamsRequest,describeLinkParams} from './protocol.js';
 const SERVICE='82ff3820-8411-400c-b85a-55bdb32cf060';
-const VERSION='diagnostics-1';
+const VERSION='diagnostics-2';
 const status=document.querySelector('#status'),connect=document.querySelector('#connect'),disconnect=document.querySelector('#disconnect');
 const logBox=document.querySelector('#log'),copy=document.querySelector('#copy'),copyStatus=document.querySelector('#copy-status');
-let port=null,reader=null,running=false,userStopping=false,phase='初始化';
+let port=null,reader=null,portOpened=false,running=false,userStopping=false,phase='初始化';
 const lines=[];
 function log(message){
  lines.push(`${new Date().toISOString()} ${message}`);
@@ -17,8 +17,8 @@ function errorText(e){return `${e && e.name || 'Error'}: ${e && e.message || Str
 async function cleanup(){
  running=false;
  if(reader){try{await reader.cancel();log('读取任务已取消');}catch(e){log('取消读取失败：'+errorText(e));}}
- if(port){try{await port.close();log('端口已关闭');}catch(e){log('关闭端口结果：'+errorText(e));}}
- port=null;disconnect.disabled=true;connect.disabled=false;
+ if(portOpened){try{await port.close();log('端口已关闭');}catch(e){log('关闭端口结果：'+errorText(e));}}
+ portOpened=false;port=null;disconnect.disabled=true;connect.disabled=false;
 }
 async function readResponse(p){
  const parser=new Parser();reader=p.readable.getReader();
@@ -50,7 +50,18 @@ connect.addEventListener('click',async()=>{
   success(start);
   start=begin('打开 RFCOMM 串口');
   log('调用 SerialPort.open：baudRate=115200（RFCOMM 必填参数，不代表实际蓝牙速率）');
-  await port.open({baudRate:115200});success(start);running=true;disconnect.disabled=false;
+  show('正在打开 RFCOMM 串口…');
+  try {
+   await port.open({baudRate:115200});
+  } catch (error) {
+   if(error.name!=='NetworkError')throw error;
+   log(`首次打开失败（${Math.round(performance.now()-start)} ms）：${errorText(error)}`);
+   log('等待 1200 ms 后对同一个串口重试一次');
+   await new Promise(resolve=>setTimeout(resolve,1200));
+   start=begin('打开 RFCOMM 串口（重试）');
+   await port.open({baudRate:115200});
+  }
+  portOpened=true;success(start);running=true;disconnect.disabled=false;
   show('RFCOMM 已打开，正在读取只读 LinkParams…');
   start=begin('发送只读 LinkParams 请求');
   const response=readResponse(port);
